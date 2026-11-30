@@ -39,6 +39,11 @@ class LearnerPathwayProgressConfig(AppConfig):
                         PluginSignals.SIGNAL_PATH: 'django.db.models.signals.post_save',
                         PluginSignals.RECEIVER_FUNC_NAME: 'create_learner_enterprise_pathway_membership_for_user',
                     },
+                    {
+                        PluginSignals.SIGNAL_PATH: 'openedx.core.djangoapps.user_api.accounts.signals'
+                                                   '.USER_RETIRE_LMS_CRITICAL',
+                        PluginSignals.RECEIVER_FUNC_NAME: 'handle_learner_retirement',
+                    },
                 ],
             },
         },
