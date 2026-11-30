@@ -4,10 +4,12 @@ Tests for utilities.
 from unittest import TestCase
 from unittest.mock import patch
 
+import ddt
 import pytest
 from django.contrib.sites.models import Site
 from edx_toggles.toggles.testutils import override_waffle_switch
 from opaque_keys.edx.keys import CourseKey
+from openedx.core.djangoapps.user_api.models import UserRetirementRequest
 
 from learner_pathway_progress.models import LearnerEnterprisePathwayMembership, LearnerPathwayProgress
 from learner_pathway_progress.utilities import get_pathway_course_run_keys, update_learner_pathway_progress
@@ -30,6 +32,7 @@ from test_utils.factories import (
 
 
 @pytest.mark.django_db
+@ddt.ddt
 @override_waffle_switch(ENABLE_PATHWAY_PROGRESS_UPDATE_SWITCH, active=True)
 class TestUpdateLearnerPathwayProgress(TestCase):
     """
@@ -59,18 +62,24 @@ class TestUpdateLearnerPathwayProgress(TestCase):
                 course_id=str(course_enrollment.course_id)
             )
 
+    @ddt.data(False, True)
     @patch("learner_pathway_progress.utilities.get_pathway_snapshot", )
     @patch("learner_pathway_progress.utilities.get_learner_pathways_associated_with_course")
     @patch("learner_pathway_progress.utilities.get_learner_enterprises_for_course_run")
     def test_update_learner_pathway_progress(
         self,
+        retired,
         mocked_learner_enterprises_for_course_run,
         mocked_pathways_associated_with_course,
         mock_pathway_snapshot
     ):
         """
         Test if learner course attached with the pathway, his progress and enterprise membership record created.
+
+        Not for a retired learner: retirement keeps the user row, so the update would add the deleted data back.
         """
+        if retired:
+            UserRetirementRequest.objects.create(user=self.user)
         mocked_learner_enterprises_for_course_run.return_value = [ENTERPRISE_CUSTOMER_UUID]
         mocked_pathways_associated_with_course.return_value = [LEARNER_PATHWAY_UUID, LEARNER_PATHWAY_UUID2]
         mock_pathway_snapshot.return_value = LearnerPathwayProgressOutputs.single_pathway_from_discovery
@@ -86,9 +95,12 @@ class TestUpdateLearnerPathwayProgress(TestCase):
             learner_pathway_uuid=LEARNER_PATHWAY_UUID
         ).exists()
 
-        self.assertTrue(pathway_membership)
-        self.assertTrue(pathway_progress)
-        mocked_pathways_associated_with_course.assert_called_with(self.user, str(self.course_keys[0]))
+        self.assertEqual(pathway_membership, not retired)
+        self.assertEqual(pathway_progress, not retired)
+        if retired:
+            mocked_pathways_associated_with_course.assert_not_called()
+        else:
+            mocked_pathways_associated_with_course.assert_called_with(self.user, str(self.course_keys[0]))
 
     @patch("learner_pathway_progress.utilities.get_pathway_snapshot", )
     @patch("learner_pathway_progress.utilities.get_learner_pathways_associated_with_course")

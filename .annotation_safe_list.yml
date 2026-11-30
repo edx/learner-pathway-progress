@@ -40,7 +40,9 @@ waffle.Sample:
 sites.Site:
   ".. no_pii:": "This model has no PII"
 learner_pathway_progress.HistoricalLearnerPathwayProgress:
-  ".. no_pii:": "This model has no PII"
+  ".. pii:": "The user field inherited from LearnerPathwayProgress links the row to a learner. Deleted on learner retirement."
+  ".. pii_types:": id
+  ".. pii_retirement:": consumer_api
 # Via edx-toggles https://github.com/openedx/edx-toggles
 waffle.Switch:
   ".. no_pii:": "No PII"

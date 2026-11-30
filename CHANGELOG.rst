@@ -14,6 +14,20 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[2.2.0] - 2026-11-30
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+* Added a ``USER_RETIRE_LMS_CRITICAL`` receiver that deletes a retired learner's pathway progress, its history and
+  their pathway memberships (ENT-12476), and blanks the Django admin log entries for those rows (including those of
+  memberships deleted earlier, matched by the learner's username). It is behind the
+  ``enterprise.retirement_receivers_v2`` waffle flag, the kill switch shared with edx-enterprise's learner retirement
+  receivers.
+* Retired learners are skipped when pathway data is created or updated (the enrollment receiver, grade updates, the
+  ``update_all_pathways_progress`` backfill and ``update_existing_pathways_progress``), so retirement's deletes are
+  not undone. Updating a progress row is now an UPDATE only, so a row deleted while an update runs is not inserted
+  again.
+* Pathway logs record the user id instead of the learner's email.
+* PII annotations now mark the progress, history and membership tables as holding a learner id.
+
 [2.1.0] - 2026-10-12
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 * Added support for Python 3.11 and Django 4.2 so the package can be installed in edxapp (LMS).
