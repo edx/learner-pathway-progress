@@ -5,6 +5,7 @@ from urllib.parse import urljoin
 
 from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
+from django.db import DatabaseError, transaction
 from enterprise.models import EnterpriseCourseEnrollment
 from opaque_keys.edx.locator import CourseLocator
 from openedx.core.djangoapps.catalog.utils import (
@@ -20,9 +21,85 @@ from learner_pathway_progress import models
 from learner_pathway_progress.constants import CHUNK_SIZE, PATHWAY_LOGS_IDENTIFIER
 from learner_pathway_progress.models import LearnerPathwayProgress
 
+try:
+    from openedx.core.djangoapps.user_api.models import UserRetirementRequest, UserRetirementStatus
+except ImportError:  # pragma: no cover
+    UserRetirementRequest = UserRetirementStatus = None
+
 log = getLogger(__name__)
 
+if UserRetirementRequest is None:  # pragma: no cover
+    log.warning(
+        f"{PATHWAY_LOGS_IDENTIFIER}: user_api retirement models are not available, so retired learners are not"
+        f" skipped when pathway data is created."
+    )
+
 User = get_user_model()
+
+
+def is_user_retired(user_id):
+    """
+    Return whether the user asked to be retired.
+
+    Retirement keeps the ``auth_user`` row, so code that creates pathway data must skip retired users, or it would
+    add back the rows retirement deleted. ``UserRetirementRequest`` rows are kept after the retirement completes
+    (``UserRetirementStatus`` rows are not).
+    """
+    if UserRetirementRequest is None:  # pragma: no cover
+        return False
+    return UserRetirementRequest.objects.filter(user_id=user_id).exists()
+
+
+def retired_user_ids():
+    """
+    Return a queryset of the ids of users who asked to be retired, or ``None`` outside the LMS.
+
+    This includes learners still in the cooling-off period, who can cancel. Use it to stop creating data, never to
+    delete data: for that, use ``completed_retirement_user_ids``.
+    """
+    if UserRetirementRequest is None:  # pragma: no cover
+        return None
+    return UserRetirementRequest.objects.values('user_id')
+
+
+def completed_retirement_user_ids():
+    """
+    Return a queryset of the ids of users whose retirement has finished, or ``None`` outside the LMS.
+
+    A ``UserRetirementRequest`` is created with the ``UserRetirementStatus``, in ``PENDING``, when the learner asks to
+    be retired, and a ``PENDING`` retirement can still be cancelled. The status row is deleted once the retirement is
+    complete and cleaned up. So a retirement is finished when its status row is gone or is ``COMPLETE``; pending,
+    in-progress, errored and aborted retirements are left out.
+
+    This relies on edx-platform's ``remove_pending_retirement_request`` receiver: cancelling a ``PENDING`` retirement
+    deletes its status row, and that receiver deletes the ``UserRetirementRequest`` with it. Without it, a learner who
+    cancelled would have a request and no status row, and would look finished.
+    """
+    if UserRetirementRequest is None:  # pragma: no cover
+        return None
+    unfinished = UserRetirementStatus.objects.exclude(current_state__state_name='COMPLETE').values('user_id')
+    return UserRetirementRequest.objects.exclude(user_id__in=unfinished).values('user_id')
+
+
+def cooling_off_user_ids():
+    """
+    Return a queryset of the ids of users in the retirement cooling-off period, or ``None`` outside the LMS.
+
+    Their retirement is ``PENDING``: they can still cancel, and the retirement receiver handles them when it runs.
+    """
+    if UserRetirementStatus is None:  # pragma: no cover
+        return None
+    return UserRetirementStatus.objects.filter(current_state__state_name='PENDING').values('user_id')
+
+
+def exclude_retired_users(queryset, user_id_field):
+    """
+    Return ``queryset`` without the rows whose ``user_id_field`` is a user who asked to be retired.
+    """
+    retired = retired_user_ids()
+    if retired is None:  # pragma: no cover
+        return queryset
+    return queryset.exclude(**{f'{user_id_field}__in': retired})
 
 
 def get_learner_pathways_associated_with_course(user, course_key):
@@ -100,6 +177,9 @@ def get_learner_enterprises_for_program(user, program):
 
 def update_learner_pathway_progress(user_id, course_id):
     """Update progress of all pathways linked with this course_id."""
+    if is_user_retired(user_id):
+        log.info(f"{PATHWAY_LOGS_IDENTIFIER}: Skipping pathway progress update for retired user {user_id}")
+        return
     pathways_linked_with_course = None
     course_key = course_id
     user = User.objects.filter(id=user_id).first()
@@ -168,7 +248,9 @@ def back_fill_learner_pathway_membership_and_progress(pathways):
     log.info(
         f"{PATHWAY_LOGS_IDENTIFIER}: Total Enterprise Course Enrollment Count: {enrollments_count}"
     )
-    queryset = EnterpriseCourseEnrollment.objects.all().select_related('enterprise_customer_user').only(
+    queryset = exclude_retired_users(
+        EnterpriseCourseEnrollment.objects.all(), 'enterprise_customer_user__user_id'
+    ).select_related('enterprise_customer_user').only(
         'course_id',
         'enterprise_customer_user__user_id',
         'enterprise_customer_user__enterprise_customer',
@@ -194,7 +276,7 @@ def back_fill_learner_pathway_membership_and_progress(pathways):
                         enterprise_customer_uuid=enrollment.enterprise_customer_user.enterprise_customer.uuid,
                     )
                     log.info(
-                        f"{PATHWAY_LOGS_IDENTIFIER}: Pathway Membership created for user:{user.email}"
+                        f"{PATHWAY_LOGS_IDENTIFIER}: Pathway Membership created for user_id:{user.id}"
                         f" with pathway:{pathway['pathway-uuid']}"
                         f" and enterprise uuid:{enrollment.enterprise_customer_user.enterprise_customer.uuid}"
                     )
@@ -208,7 +290,7 @@ def back_fill_learner_pathway_membership_and_progress(pathways):
                         pathway_progress.update_pathway_progress()
 
                         log.info(
-                            f"{PATHWAY_LOGS_IDENTIFIER}: Pathway Progress created for user:{user.email}"
+                            f"{PATHWAY_LOGS_IDENTIFIER}: Pathway Progress created for user_id:{user.id}"
                             f" with pathway:{pathway['pathway-uuid']}"
                         )
 
@@ -228,10 +310,25 @@ def get_pathway_course_run_keys(step_courses, step_programs, pathway_course_runs
 
 
 def update_existing_pathways_progress():
-    """Update progress of all existing pathways."""
-    learner_pathway_progress = LearnerPathwayProgress.objects.all()
+    """
+    Update progress of all existing pathways, except those of retired learners.
+
+    A learner can be retired while this runs. Their progress row is then deleted after it was loaded here, and
+    ``update_pathway_progress`` fails instead of inserting it again; that row is skipped.
+    """
+    learner_pathway_progress = exclude_retired_users(LearnerPathwayProgress.objects.all(), 'user_id')
     for pathway_progress in learner_pathway_progress:
-        pathway_progress.update_pathway_progress()
+        try:
+            # A savepoint per row, so a row that fails does not break an enclosing transaction.
+            with transaction.atomic():
+                pathway_progress.update_pathway_progress()
+        except DatabaseError:
+            if LearnerPathwayProgress.objects.filter(pk=pathway_progress.pk).exists():
+                raise
+            log.info(
+                f"{PATHWAY_LOGS_IDENTIFIER}: Skipped pathway progress {pathway_progress.pk} of user"
+                f" {pathway_progress.user_id}: it was deleted while updating (learner retirement)."
+            )
 
 
 def update_progress_all_pathways():

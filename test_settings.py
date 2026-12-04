@@ -37,6 +37,7 @@ INSTALLED_APPS = (
     'common.djangoapps.student',
     'lms.djangoapps.grades',
     'openedx.core.djangoapps.programs',
+    'openedx.core.djangoapps.user_api',
     'learner_pathway_progress',
     'waffle',
 )

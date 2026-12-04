@@ -28,7 +28,10 @@ class LearnerPathwayProgress(TimeStampedModel):
     """
     Learner pathway progress model.
 
-    .. no_pii:
+    .. pii: The user field links the row to a learner. Deleted with its history on learner retirement
+        (learner_pathway_progress.signals.handle_learner_retirement).
+    .. pii_types: id
+    .. pii_retirement: consumer_api
     """
 
     user = models.ForeignKey(User, db_index=True, on_delete=models.CASCADE)
@@ -131,14 +134,19 @@ class LearnerPathwayProgress(TimeStampedModel):
                     completion_count += 1
             step['status'] = completion_count / step_completion_requirement * 100
         self.learner_pathway_progress = json.dumps(pathway_snapshot)
-        self.save()
+        # UPDATE only, never INSERT: if learner retirement deleted this row since it was loaded, a plain save() would
+        # insert it again with new history. With update_fields, Django raises DatabaseError instead.
+        self.save(update_fields=['learner_pathway_progress', 'modified'])
 
 
 class LearnerEnterprisePathwayMembership(TimeStampedModel):
     """
     Model to store pathway membership of an enterprise learner.
 
-    .. no_pii:
+    .. pii: The user field links the row to a learner. Deleted on learner retirement
+        (learner_pathway_progress.signals.handle_learner_retirement).
+    .. pii_types: id
+    .. pii_retirement: consumer_api
     """
 
     user = models.ForeignKey(User, db_index=True, on_delete=models.CASCADE)
