@@ -14,6 +14,12 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[2.3.0] - 2026-12-07
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+* Added the ``retire_pathway_data_backlog`` management command, which deletes the pathway data of learners whose
+  retirement finished before the ``USER_RETIRE_LMS_CRITICAL`` receiver was turned on (ENT-12476). Learners still in
+  the cooling-off period are left alone. Dry run unless ``--commit`` is passed.
+
 [2.2.0] - 2026-11-30
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 * Added a ``USER_RETIRE_LMS_CRITICAL`` receiver that deletes a retired learner's pathway progress, its history and
