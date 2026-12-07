@@ -22,9 +22,9 @@ from learner_pathway_progress.constants import CHUNK_SIZE, PATHWAY_LOGS_IDENTIFI
 from learner_pathway_progress.models import LearnerPathwayProgress
 
 try:
-    from openedx.core.djangoapps.user_api.models import UserRetirementRequest
+    from openedx.core.djangoapps.user_api.models import UserRetirementRequest, UserRetirementStatus
 except ImportError:  # pragma: no cover
-    UserRetirementRequest = None
+    UserRetirementRequest = UserRetirementStatus = None
 
 log = getLogger(__name__)
 
@@ -55,11 +55,41 @@ def retired_user_ids():
     Return a queryset of the ids of users who asked to be retired, or ``None`` outside the LMS.
 
     This includes learners still in the cooling-off period, who can cancel. Use it to stop creating data, never to
-    delete data.
+    delete data: for that, use ``completed_retirement_user_ids``.
     """
     if UserRetirementRequest is None:  # pragma: no cover
         return None
     return UserRetirementRequest.objects.values('user_id')
+
+
+def completed_retirement_user_ids():
+    """
+    Return a queryset of the ids of users whose retirement has finished, or ``None`` outside the LMS.
+
+    A ``UserRetirementRequest`` is created with the ``UserRetirementStatus``, in ``PENDING``, when the learner asks to
+    be retired, and a ``PENDING`` retirement can still be cancelled. The status row is deleted once the retirement is
+    complete and cleaned up. So a retirement is finished when its status row is gone or is ``COMPLETE``; pending,
+    in-progress, errored and aborted retirements are left out.
+
+    This relies on edx-platform's ``remove_pending_retirement_request`` receiver: cancelling a ``PENDING`` retirement
+    deletes its status row, and that receiver deletes the ``UserRetirementRequest`` with it. Without it, a learner who
+    cancelled would have a request and no status row, and would look finished.
+    """
+    if UserRetirementRequest is None:  # pragma: no cover
+        return None
+    unfinished = UserRetirementStatus.objects.exclude(current_state__state_name='COMPLETE').values('user_id')
+    return UserRetirementRequest.objects.exclude(user_id__in=unfinished).values('user_id')
+
+
+def cooling_off_user_ids():
+    """
+    Return a queryset of the ids of users in the retirement cooling-off period, or ``None`` outside the LMS.
+
+    Their retirement is ``PENDING``: they can still cancel, and the retirement receiver handles them when it runs.
+    """
+    if UserRetirementStatus is None:  # pragma: no cover
+        return None
+    return UserRetirementStatus.objects.filter(current_state__state_name='PENDING').values('user_id')
 
 
 def exclude_retired_users(queryset, user_id_field):
