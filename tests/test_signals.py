@@ -8,6 +8,7 @@ import ddt
 import pytest
 from edx_toggles.toggles.testutils import override_waffle_switch
 from opaque_keys.edx.keys import CourseKey
+from openedx.core.djangoapps.user_api.models import UserRetirementRequest
 
 from learner_pathway_progress.models import LearnerEnterprisePathwayMembership
 from learner_pathway_progress.signals import (
@@ -64,15 +65,21 @@ class TestSignalsWithWaffleSwitch(TestCase):
         listen_for_course_grade_upgrade_in_learner_pathway(None, self.user.id, self.course_id)
         mock_update_learner_pathway_progress.assert_called()
 
+    @ddt.data(False, True)
     @override_waffle_switch(ENABLE_PATHWAY_PROGRESS_UPDATE_SWITCH, active=True)
     @patch("learner_pathway_progress.signals.get_learner_pathways_associated_with_course")
     def test_create_learner_enterprise_pathway_membership_for_user_waffle_switch_on(
         self,
+        retired,
         mock_learner_pathways_associated_with_course,
     ):
         """
         Test create_learner_enterprise_pathway_membership_for_user signals when waffle switch is on.
+
+        No membership is created for a retired learner: retirement keeps the user row.
         """
+        if retired:
+            UserRetirementRequest.objects.create(user=self.user)
         mock_learner_pathways_associated_with_course.return_value = [LEARNER_PATHWAY_UUID]
         create_learner_enterprise_pathway_membership_for_user(None, self.enterprise_course_enrollment, True)
         pathway_membership = LearnerEnterprisePathwayMembership.objects.filter(
@@ -80,8 +87,11 @@ class TestSignalsWithWaffleSwitch(TestCase):
             learner_pathway_uuid=LEARNER_PATHWAY_UUID,
             enterprise_customer_uuid=self.enterprise_course_enrollment.enterprise_customer_user.enterprise_customer.uuid
         ).exists()
-        self.assertTrue(pathway_membership)
-        mock_learner_pathways_associated_with_course.assert_called()
+        self.assertEqual(pathway_membership, not retired)
+        if retired:
+            mock_learner_pathways_associated_with_course.assert_not_called()
+        else:
+            mock_learner_pathways_associated_with_course.assert_called()
 
     @override_waffle_switch(ENABLE_PATHWAY_PROGRESS_UPDATE_SWITCH, active=True)
     @patch("learner_pathway_progress.signals.get_learner_pathways_associated_with_course")
